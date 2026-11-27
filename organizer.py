@@ -7,19 +7,41 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 
-# File category definitions
-EXT_MAPPING = {
-    "Images": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp"],
-    "PDFs": [".pdf"],
-    "Documents": [".docx", ".doc", ".txt", ".md", ".pptx", ".ppt", ".xlsx", ".xls", ".csv"],
-    "Code": [".py", ".c", ".cpp", ".h", ".json", ".xml", ".html", ".css", ".js"],
-    "Archives": [".zip", ".tar", ".gz", ".7z", ".rar"],
-    "Audio_Video": [".mp3", ".wav", ".mp4", ".mkv", ".avi", ".mov"]
-}
-
+CONFIG_FILE = Path("config.json")
 MANIFEST_NAME = ".suitcase_manifest.json"
 LOG_FILENAME = "organizer.log"
 DUPLICATES_FOLDER = "Duplicates"
+
+DEFAULT_CONFIG = {
+    "theme": "dark",
+    "default_directory": "",
+    "categories": {
+        "Images": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp"],
+        "PDFs": [".pdf"],
+        "Documents": [".docx", ".doc", ".txt", ".md", ".pptx", ".ppt", ".xlsx", ".xls", ".csv"],
+        "Code": [".py", ".c", ".cpp", ".h", ".json", ".xml", ".html", ".css", ".js"],
+        "Archives": [".zip", ".tar", ".gz", ".7z", ".rar"],
+        "Audio_Video": [".mp3", ".wav", ".mp4", ".mkv", ".avi", ".mov"]
+    }
+}
+
+
+def load_config() -> dict:
+    """Loads configuration from config.json or initializes defaults if not found."""
+    if not CONFIG_FILE.exists():
+        save_config(DEFAULT_CONFIG)
+        return DEFAULT_CONFIG
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return DEFAULT_CONFIG
+
+
+def save_config(config_data: dict) -> None:
+    """Saves updated settings or categories back to config.json."""
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(config_data, f, indent=2)
 
 
 def setup_logger(log_dir: Path) -> logging.Logger:
@@ -52,9 +74,9 @@ def calculate_sha256(file_path: Path, chunk_size: int = 65536) -> str:
         return ""
 
 
-def get_destination_category(file_path: Path) -> str:
+def get_destination_category(file_path: Path, categories: dict) -> str:
     ext = file_path.suffix.lower()
-    for category, extensions in EXT_MAPPING.items():
+    for category, extensions in categories.items():
         if ext in extensions:
             return category
     return "Others"
@@ -76,13 +98,13 @@ def get_unique_destination_path(target_dir: Path, filename: str, logger: logging
         counter += 1
 
 
-def plan_moves(target_dir: Path, logger: logging.Logger) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
+def plan_moves(target_dir: Path, logger: logging.Logger, categories: dict) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]]]:
     """Scans directory, checks SHA-256 duplicates, and plans destination paths."""
     normal_moves = []
     duplicate_moves = []
     seen_hashes = {}
 
-    ignored_names = {"organizer.py", MANIFEST_NAME, LOG_FILENAME}
+    ignored_names = {"organizer.py", MANIFEST_NAME, LOG_FILENAME, "config.json", "toolbox.py", "gui.py", "reader.py"}
 
     for entry in target_dir.iterdir():
         if entry.is_file() and entry.name not in ignored_names:
@@ -97,7 +119,7 @@ def plan_moves(target_dir: Path, logger: logging.Logger) -> tuple[list[tuple[Pat
             else:
                 if file_hash:
                     seen_hashes[file_hash] = entry
-                category = get_destination_category(entry)
+                category = get_destination_category(entry, categories)
                 dest_folder = target_dir / category
                 dest_path = get_unique_destination_path(dest_folder, entry.name, logger)
                 normal_moves.append((entry, dest_path))
@@ -116,10 +138,13 @@ def save_manifest(target_dir: Path, moves: list[tuple[Path, Path]]) -> None:
 
 
 def organize(target_dir: Path, dry_run_only: bool = False, auto_confirm: bool = False) -> None:
+    config = load_config()
+    categories = config.get("categories", DEFAULT_CONFIG["categories"])
+
     logger = setup_logger(target_dir)
     logger.info(f"--- Starting organize session on: {target_dir} ---")
 
-    normal_moves, duplicate_moves = plan_moves(target_dir, logger)
+    normal_moves, duplicate_moves = plan_moves(target_dir, logger, categories)
     all_moves = normal_moves + duplicate_moves
 
     if not all_moves:
@@ -242,27 +267,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="suitcase",
         description="Suitcase: Safe, hash-aware, manifest-backed file organization utility."
     )
-    parser.add_argument(
-        "target",
-        nargs="?",
-        default=None,
-        help="Path to the directory you want to organize or undo."
-    )
-    parser.add_argument(
-        "-u", "--undo",
-        action="store_true",
-        help="Reverses the previous organization run using the local manifest."
-    )
-    parser.add_argument(
-        "-d", "--dry-run",
-        action="store_true",
-        help="Simulate the sorting plan without moving any files."
-    )
-    parser.add_argument(
-        "-y", "--yes",
-        action="store_true",
-        help="Automatically confirm moves without an interactive prompt."
-    )
+    parser.add_argument("target", nargs="?", default=None, help="Directory path to organize or undo.")
+    parser.add_argument("-u", "--undo", action="store_true", help="Reverses previous organization run.")
+    parser.add_argument("-d", "--dry-run", action="store_true", help="Simulate without moving files.")
+    parser.add_argument("-y", "--yes", action="store_true", help="Auto-confirm without interactive prompt.")
     return parser
 
 
@@ -270,7 +278,6 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    # Fall back to prompt if user ran the script without arguments
     target_str = args.target
     if not target_str:
         target_str = input("Enter path to directory: ").strip().strip('"')
